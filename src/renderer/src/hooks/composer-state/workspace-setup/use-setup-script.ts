@@ -47,7 +47,9 @@ export function useSetupScript({
   const [answer, setAnswer] = useState<{ repoKey: string; hooks: OrcaHooks | null } | null>(null)
   const [decision, setDecision] = useState<'run' | 'skip' | null>(null)
   const [keptChoice, setKeptChoice] = useState(initialChoice)
-  const keptDecision = keptChoice?.repoId === repoId ? keptChoice.decision : null
+  const keptDecision = keepsChoice && keptChoice?.repoId === repoId ? keptChoice.decision : null
+  /** The Skip a reopened dialog starts with, until its user picks. */
+  const reopenedChoiceRef = useRef(keepsChoice ? null : initialChoice)
   const pendingCheckRef = useRef<{ key: string; promise: Promise<HookCheckResult> } | null>(null)
 
   const repoKey = enabled && executionHostId ? JSON.stringify([executionHostId, repoId]) : null
@@ -139,14 +141,17 @@ export function useSetupScript({
 
   // A new script or policy drops a choice that is not kept, also when the default stays the same.
   useEffect(() => {
-    setDecision(keptDecision ?? defaultDecision)
-  }, [keptDecision, defaultDecision, setupKey, shouldWaitForSetupCheck])
+    const reopened = reopenedChoiceRef.current
+    setDecision(keptDecision ?? (reopened?.repoId === repoId ? reopened.decision : defaultDecision))
+  }, [keptDecision, defaultDecision, repoId, setupKey, shouldWaitForSetupCheck])
 
   const chooseDecision = useCallback(
     (choice: 'run' | 'skip'): void => {
       setDecision(choice)
       if (keepsChoice) {
         setKeptChoice({ repoId, decision: choice })
+      } else {
+        reopenedChoiceRef.current = null
       }
     },
     [keepsChoice, repoId]

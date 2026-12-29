@@ -8,7 +8,6 @@ import {
   hasComposerModalUnsavedDraft,
   type ComposerModalData
 } from '../new-workspace/composer/composer-modal-data'
-import { composerSnapshot } from '../new-workspace/composer/composer-snapshot'
 import { useComposerSubmitShortcut } from '../new-workspace/composer/use-composer-submit-shortcut'
 import { useCreateAfterEmojiShortcodes } from '../new-workspace/composer/use-create-after-emoji-shortcodes'
 import { toast } from 'sonner'
@@ -22,6 +21,8 @@ import {
   useManageProjectsSettingsAction
 } from '@/components/new-workspace/type-ahead/manage-settings-navigation'
 import { useAppStore } from '@/store/index'
+import { appStoreActions } from '@/store/actions'
+import { canPinProjectHostSetup } from '@/lib/workspace/creation/project-host-workspace-target-legacy'
 import {
   AgentSettingsDialog,
   ComposerAddProjectDialog
@@ -97,8 +98,6 @@ function useComposerLaunch(
     composerRef,
     submitQuick,
     createDisabled: formDisabled,
-    parentBranchPrefill,
-    readFilled,
     prompt,
     nameInputRef,
     selectAddedProjectRepo,
@@ -143,13 +142,6 @@ function useComposerLaunch(
     resumed ? { prefilledName: resumed.openedName } : modalData,
     pickerDraft
   )
-  const pick = readAgentPick()
-  const snapshot = composerSnapshot(
-    modalData,
-    cardProps,
-    parentBranchPrefill,
-    pick?.agent === quickAgent ? pick : { agent: quickAgent }
-  )
   const page = useStartPage({
     modalData,
     composer,
@@ -167,7 +159,7 @@ function useComposerLaunch(
     isCancelled: isSubmissionCancelled,
     isInFront
   })
-  const { startsThread, terminalCommand, readCreateOptions } = page
+  const { startsThread, terminalCommand, readCreateOptions, readResume } = page
   const addProject = useComposerHostedAddProject({
     nameInputRef,
     selectAddedProjectRepo: useLatestHandler((repoId) => {
@@ -193,22 +185,42 @@ function useComposerLaunch(
       return
     }
     const createOptions = readCreateOptions()
-    const { autoFills, pullRequest } = readFilled()
+    const resume = readResume()
+    const openForm = (): void => {
+      const { projectHostSetups, repos } = useAppStore.getState()
+      const { projectHostSetupId, hostId } = resume.initialWorkspaceTarget ?? {}
+      appStoreActions.openModal('new-workspace-composer', {
+        ...resume,
+        // A setup entry removed since would leave the form without its project. Once the project
+        // is gone too, that is right: another one must not take over its branches.
+        ...(projectHostSetupId &&
+        repos.some(({ id }) => id === resume.initialRepoId) &&
+        !canPinProjectHostSetup(projectHostSetups, projectHostSetupId, hostId)
+          ? { initialWorkspaceTarget: undefined }
+          : {}),
+        resumed: resume.resumed && {
+          ...resume.resumed,
+          agentWasInUse: resume.resumed.agent?.agent === quickAgent,
+          // A start page keeps Run, but the script or policy may have changed since.
+          ...(resume.resumed.choices?.setupDecision === 'run'
+            ? { choices: { ...resume.resumed.choices, setupDecision: undefined } }
+            : {})
+        },
+        reopened: true,
+        startsWorkspace: true,
+        ...(prompt.value ? { initialPrompt: prompt.value } : {})
+      })
+    }
     await submitQuick(quickAgent, {
       // Blank Terminal is the setup-only create: no agent, and no extra shell beside setup.
       setupOnly: quickAgent === null && !terminalCommand,
       ...(terminalCommand ? { terminalCommand } : {}),
       launchChoice: launchSelection.choice,
       ...createOptions,
+      openForm,
       onLegacyPreparationFailure: (error) => {
         if (isSubmissionCancelled()) {
           return
-        }
-        const reopened = {
-          ...snapshot,
-          initialGitHubWorkItem: pullRequest,
-          initialNoteIsAuto: autoFills.autoNote,
-          ...(prompt.value ? { initialPrompt: prompt.value } : {})
         }
         toast.error(getWorkspaceCreateErrorToastMessage(formatWorkspaceCreateError(error)), {
           action: {
@@ -218,7 +230,7 @@ function useComposerLaunch(
                 return
               }
               if (!isSubmissionCancelled() && useAppStore.getState().activeModal === 'none') {
-                useAppStore.getState().openModal('new-workspace-composer', reopened)
+                openForm()
               }
             }
           }
@@ -237,8 +249,7 @@ function useComposerLaunch(
     readPickerInputs,
     readCreateOptions,
     isSubmissionCancelled,
-    readFilled,
-    snapshot
+    readResume
   ])
   const submission = useCreateAfterEmojiShortcodes(
     cardProps,
@@ -279,9 +290,8 @@ export function NewWorkspaceComposerBody(props: ComposerBodyProps): React.JSX.El
       !hasRequestedProject(modalData)
     ),
     initialName: modalData.prefilledName ?? '',
-    initialNote:
-      modalData.recovery?.note ?? modalData.initialNote ?? modalData.resumed?.choices?.note,
-    initialNoteIsAuto: modalData.initialNoteIsAuto ?? modalData.resumed?.choices?.autoNote,
+    initialNote: modalData.resumed?.choices?.note,
+    initialNoteIsAuto: modalData.resumed?.choices?.autoNote,
     initialLinkedWorkItem: modalData.linkedWorkItem ?? null,
     initialGitHubWorkItem: modalData.initialGitHubWorkItem ?? null,
     initialTaskSourceContext: modalData.taskSourceContext ?? null,
